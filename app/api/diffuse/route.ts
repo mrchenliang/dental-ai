@@ -32,9 +32,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Gemini is optional: if it's missing or rate-limited, we still generate via Replicate using a fallback prompt.
-    const apiKey = process.env.GEMINI_API_KEY;
-
     let imageBuffer: Buffer;
     let mimeType = "image/png";
     let base64Data: string;
@@ -127,7 +124,20 @@ export async function POST(request: NextRequest) {
         else if (fmt === "webp") mimeType = "image/webp";
       }
 
-      if (isDev) console.log("Image validation passed: Image is valid");
+      // Store the TRUE original dimensions (for resizing back after generation)
+      var trueWidth = metadata.width;
+      var trueHeight = metadata.height;
+
+      // Seedream requires minimum 1024 per side — scale up for the API call only
+      var modelWidth = trueWidth;
+      var modelHeight = trueHeight;
+      if (modelWidth < 1024 || modelHeight < 1024) {
+        const scale = Math.max(1024 / modelWidth, 1024 / modelHeight);
+        modelWidth = Math.round(modelWidth * scale);
+        modelHeight = Math.round(modelHeight * scale);
+      }
+
+      if (isDev) console.log("Image validation passed:", `original=${trueWidth}x${trueHeight}`, `model=${modelWidth}x${modelHeight}`);
     } catch (validationError: any) {
       if (isDev) console.log("Image validation error:", validationError);
       return NextResponse.json(
@@ -140,154 +150,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Use single model for processing
-    const processingModel = "gemini-2.5-flash";
-
-    // Create dental-focused enhancement prompt
-    const isDentalPrompt = prompt.toLowerCase().includes("braces") ||
-      prompt.toLowerCase().includes("teeth") ||
-      prompt.toLowerCase().includes("smile") ||
-      prompt.toLowerCase().includes("dental") ||
-      prompt.toLowerCase().includes("gap") ||
-      prompt.toLowerCase().includes("whiten") ||
-      prompt.toLowerCase().includes("straighten") ||
-      prompt.toLowerCase().includes("treatment");
-
-    // Do not inject braces-specific prompt content; keep generation flexible.
-    let warning: string | undefined;
-
-    const fallbackEnhancedDescription = isDentalPrompt
-      ? `A realistic photo of the same person from the input image, smiling and showing teeth. Apply the requested dental treatment: ${prompt}. Keep the person's identity, facial features, pose, camera angle, and lighting consistent with the input. High-quality professional dental photography.`
-      : `A realistic photo of the same subject as the input image. Apply: ${prompt}. Keep composition and identity consistent. High-quality photo, sharp, well-lit.`;
-
-    // First, get a detailed description of the person in the image
-    let personDescription = "";
-    if (isDentalPrompt && apiKey) {
-      try {
-        const personAnalysisPrompt = `Analyze this image and describe the person in detail: their face shape, skin tone, hair color and style, eye color, age, gender, facial features, and most importantly - describe their current teeth and smile in detail. Be very specific about their appearance so an image generation model can recreate a similar-looking person.`;
-
-        const personResponse = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${processingModel}:generateContent?key=${apiKey}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    {
-                      inlineData: {
-                        data: base64Data,
-                        mimeType: mimeType,
-                      },
-                    },
-                    {
-                      text: personAnalysisPrompt,
-                    },
-                  ],
-                },
-              ],
-            }),
-          }
-        );
-
-        if (personResponse.ok) {
-          const personData = await personResponse.json();
-          personDescription = personData.candidates?.[0]?.content?.parts?.[0]?.text || "";
-          if (isDev) console.log("Person description:", personDescription);
-        }
-      } catch (err) {
-        if (isDev) console.log("Failed to get person description:", err);
-      }
-    }
-
-    const enhancementPrompt = isDentalPrompt
-      ? `Create a detailed image generation prompt for dental treatment visualization.
-
-${personDescription ? `Person description: ${personDescription}\n\n` : ""}
-
-Treatment request: ${prompt}
-
-Create a direct image generation prompt that describes:
-1. The exact same person from the original image${personDescription ? ` (${personDescription.substring(0, 200)})` : ""}
-2. The requested dental treatment: ${prompt}
-3. Same facial expression, angle, and lighting as the original
-4. Professional dental photography quality
-
-Output ONLY the image generation prompt, starting with "A photo of..." or "A realistic photograph of..."`
-      : `You are an expert image enhancement AI. Analyze this image and create a detailed, high-quality prompt that describes how to enhance it. Focus on:
-1. Improving image quality, sharpness, and clarity
-2. Enhancing colors, contrast, and lighting
-3. Better composition and framing
-4. Professional photography style improvements
-5. Removing any imperfections while maintaining the original subject
-
-Original enhancement request: ${prompt}
-
-Provide a detailed enhancement description that could be used to recreate this image in an improved version. Be specific about visual improvements.`;
-
-    let enhancedDescription: string = fallbackEnhancedDescription;
-
-    if (apiKey) {
-      try {
-        const geminiResponse = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${processingModel}:generateContent?key=${apiKey}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    {
-                      inlineData: {
-                        data: base64Data,
-                        mimeType: mimeType,
-                      },
-                    },
-                    {
-                      text: enhancementPrompt,
-                    },
-                  ],
-                },
-              ],
-            }),
-          }
-        );
-
-        if (!geminiResponse.ok) {
-          const errorText = await geminiResponse.text();
-          // Common: free-tier quota / rate limiting
-          if (geminiResponse.status === 429 || errorText.includes("RESOURCE_EXHAUSTED")) {
-            warning = "Gemini rate-limited (quota exceeded). Using fallback prompt and continuing with Replicate.";
-            if (isDev) console.warn(warning);
-          } else {
-            warning = `Gemini prompt generation failed (${geminiResponse.status}). Using fallback prompt and continuing with Replicate.`;
-            if (isDev) console.warn(warning, errorText);
-          }
-        } else {
-          const geminiData = await geminiResponse.json();
-          const maybePrompt = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (maybePrompt) enhancedDescription = maybePrompt;
-          else {
-            warning = "Gemini returned no prompt. Using fallback prompt and continuing with Replicate.";
-            if (isDev) console.warn(warning);
-          }
-        }
-      } catch (err: any) {
-        warning = `Gemini request failed (${err?.message || "unknown"}). Using fallback prompt and continuing with Replicate.`;
-        if (isDev) console.warn(warning);
-      }
-    } else {
-      warning = "GEMINI_API_KEY not set. Using fallback prompt and continuing with Replicate.";
-      if (isDev) console.warn(warning);
-    }
-
-    // No braces-specific prompt injection.
+    // Put the dental instruction FIRST so it doesn't get truncated.
+    // Keep constraints short — the negative prompt handles most exclusions.
+    const finalPrompt = [
+      `${prompt}.`,
+      "Edit ONLY the teeth and mouth area. Keep the rest of the photo pixel-identical: same person, face, pose, expression, hair, skin, clothing, background, lighting, camera angle, orientation, framing, and dimensions.",
+      "The result must look like a real photograph, not AI-generated.",
+    ].join(" ");
 
     // Use Replicate for image-to-image generation (supports modifying existing images)
     const replicateApiToken = process.env.REPLICATE_API_TOKEN;
@@ -302,75 +171,111 @@ Provide a detailed enhancement description that could be used to recreate this i
     }
 
     try {
-      const replicate = new Replicate({
-        auth: replicateApiToken,
-      });
+      // Step 1: Upload image to Replicate's file hosting so we get a stable URL
+      // (data URIs can be too large and the SDK mangles array inputs)
+      let hostedImageUrl: string;
 
-      // Replicate model (user-requested)
-      const replicateModel = "minimax/image-01";
-
-      // Some Replicate models accept `data:` URLs, others require a hosted URL.
-      // We'll try uploading the image to Replicate Files first, and fall back to a `data:` URL if upload fails.
-      const imageDataUrl = `data:${mimeType};base64,${base64Data}`;
-      let replicateInputImage: string = imageDataUrl;
-
-      try {
-        const form = new FormData();
-        form.append(
-          "file",
-          new Blob([new Uint8Array(imageBuffer)], { type: mimeType }),
-          `upload.${mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1] || "png"}`
-        );
-
+      if (imageUrl) {
+        // Already a URL — use it directly
+        hostedImageUrl = imageUrl;
+      } else {
+        // Upload base64 image to Replicate's file hosting
         const uploadRes = await fetch("https://api.replicate.com/v1/files", {
           method: "POST",
           headers: {
-            Authorization: `Token ${replicateApiToken}`,
+            Authorization: `Bearer ${replicateApiToken}`,
+            "Content-Type": `${mimeType}`,
           },
-          body: form,
+          body: new Uint8Array(imageBuffer),
         });
 
-        if (uploadRes.ok) {
-          const fileData: any = await uploadRes.json();
-          const uploadedUrl =
-            fileData?.urls?.get ||
-            fileData?.urls?.download ||
-            fileData?.url;
-
-          if (uploadedUrl) {
-            replicateInputImage = uploadedUrl;
-            if (isDev) console.log("Uploaded image to Replicate Files:", uploadedUrl);
-          } else {
-            if (isDev) console.warn("Replicate file upload succeeded but returned no URL, using data URL.");
-          }
-        } else {
-          if (isDev) console.warn("Replicate file upload failed, using data URL:", await uploadRes.text());
+        if (!uploadRes.ok) {
+          const uploadErr = await uploadRes.text();
+          console.error("Replicate file upload error:", uploadErr);
+          return NextResponse.json(
+            { error: "Failed to upload image to Replicate.", details: uploadErr },
+            { status: 502 }
+          );
         }
-      } catch (uploadErr: any) {
-        if (isDev) console.warn("Replicate file upload errored, using data URL:", uploadErr?.message || uploadErr);
+
+        const uploadData = await uploadRes.json();
+        hostedImageUrl = uploadData.urls?.get || uploadData.url;
+        if (isDev) console.log("Uploaded image to Replicate:", hostedImageUrl);
       }
 
-      const finalPrompt = enhancedDescription;
+      // Step 2: Create a prediction using the raw Replicate HTTP API
+      // (bypasses the Node SDK which unwraps single-element arrays)
+      const replicateModel = "bytedance/seedream-4.5";
 
       if (isDev) {
         console.log(`Calling Replicate API (${replicateModel}) with prompt:`, finalPrompt.substring(0, 200));
       }
 
-      // NOTE: minimax/image-01 input schema may differ. We pass a minimal, commonly-supported shape:
-      // - prompt: what to generate/edit
-      // - image: the uploaded image as data URL (if the model supports image-conditioned generation/editing)
-      const output = await replicate.run(replicateModel, {
-        input: {
-          prompt: finalPrompt.substring(0, 800),
-          image: replicateInputImage,
-        },
-      });
+      const predictionRes = await fetch(
+        `https://api.replicate.com/v1/models/${replicateModel}/predictions`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${replicateApiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            input: {
+              size: "4K",
+              width: modelWidth,
+              height: modelHeight,
+              prompt: finalPrompt.substring(0, 2000),
+              negative_prompt:
+                "rotated image, flipped image, mirrored image, cropped differently, zoomed in, zoomed out, different framing, different orientation, different aspect ratio, different dimensions, changing the person's identity, altering facial structure, changing eye color, changing hair color or style, changing skin tone or texture, changing clothing, changing background, changing pose, changing camera angle, changing lighting, changing expression, warping, distortion, extra faces, extra limbs, blurry, low quality, cartoon, painting, illustration, anime, 3D render, artificial look, plastic skin, different person, aged, younger, makeup changes, jewelry changes, accessory changes",
+              max_images: 1,
+              image_input: [hostedImageUrl],
+              sequential_image_generation: "disabled",
+            },
+          }),
+        }
+      );
 
+      if (!predictionRes.ok) {
+        const errBody = await predictionRes.text();
+        console.error("Replicate prediction create error:", errBody);
+        return NextResponse.json(
+          { error: "Image generation failed via Replicate.", details: errBody },
+          { status: 502 }
+        );
+      }
+
+      let prediction = await predictionRes.json();
+      if (isDev) console.log("Prediction created:", prediction.id, prediction.status);
+
+      // Step 3: Poll until the prediction completes
+      const getUrl = prediction.urls?.get || `https://api.replicate.com/v1/predictions/${prediction.id}`;
+      const maxPolls = 60; // up to ~60 seconds
+      for (let i = 0; i < maxPolls; i++) {
+        if (prediction.status === "succeeded" || prediction.status === "failed" || prediction.status === "canceled") {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+        const pollRes = await fetch(getUrl, {
+          headers: { Authorization: `Bearer ${replicateApiToken}` },
+        });
+        prediction = await pollRes.json();
+        if (isDev && i % 5 === 0) console.log(`Poll ${i}: ${prediction.status}`);
+      }
+
+      if (prediction.status !== "succeeded") {
+        console.error("Prediction failed:", prediction.error || prediction.status);
+        return NextResponse.json(
+          { error: "Image generation failed.", details: prediction.error || prediction.status },
+          { status: 502 }
+        );
+      }
+
+      // Step 4: Extract generated image URL from output
       let generatedImageUrl: string | null = null;
+      const output = prediction.output;
       if (Array.isArray(output) && output.length > 0) generatedImageUrl = output[0];
       else if (typeof output === "string") generatedImageUrl = output;
       else if (output && typeof output === "object" && "url" in output) generatedImageUrl = (output as any).url;
-      else if (output && typeof output === "object" && "image" in output) generatedImageUrl = (output as any).image;
 
       if (!generatedImageUrl) {
         console.error("Unexpected output format from Replicate:", output);
@@ -382,13 +287,29 @@ Provide a detailed enhancement description that could be used to recreate this i
 
       if (isDev) console.log("Generated image URL:", generatedImageUrl);
 
+      // Step 5: Resize the output back to the exact original dimensions
+      // (the model may have produced a larger image due to the 1024 minimum)
+      const genRes = await fetch(generatedImageUrl);
+      if (!genRes.ok) {
+        return NextResponse.json(
+          { error: "Failed to fetch generated image for resizing." },
+          { status: 502 }
+        );
+      }
+      const genBuffer = Buffer.from(await genRes.arrayBuffer());
+      const resizedBuffer = await sharp(genBuffer)
+        .resize(trueWidth, trueHeight, { fit: "fill" })
+        .toFormat("png")
+        .toBuffer();
+
+      const resizedBase64 = `data:image/png;base64,${resizedBuffer.toString("base64")}`;
+      if (isDev) console.log(`Resized output from model size back to ${trueWidth}x${trueHeight}`);
+
       return NextResponse.json({
         success: true,
-        output: [generatedImageUrl],
+        output: [resizedBase64],
         status: "completed",
-        description: enhancedDescription,
-        inputImage: isDev ? replicateInputImage : undefined,
-        ...(warning ? { warning } : {}),
+        inputImage: isDev ? hostedImageUrl : undefined,
       });
     } catch (replicateError: any) {
       console.error("Replicate API error:", replicateError);

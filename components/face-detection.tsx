@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import * as faceapi from "@vladmandic/face-api";
+// IMPORTANT: do not import `@vladmandic/face-api` at module scope.
+// Next may evaluate this file during SSR bundling, and face-api can crash in that environment.
+// We'll lazy-load it in the browser instead.
 
 interface FaceDetectionResult {
   hasFace: boolean;
@@ -18,26 +20,34 @@ export function useFaceDetection(imageUrl: string | null): {
   const [result, setResult] = useState<FaceDetectionResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const modelsLoaded = useRef(false);
+  const faceapiRef = useRef<any>(null);
   const currentImageUrl = useRef<string | null>(null);
 
   useEffect(() => {
     // Load models once
     const loadModels = async () => {
       if (modelsLoaded.current) return;
-      
+
       try {
+        setIsLoading(true);
+        const faceapi = await import("@vladmandic/face-api");
+        faceapiRef.current = faceapi;
+
         // Load models from CDN (free, no cost)
         const MODEL_URL = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model";
-        
+
         await Promise.all([
           faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
           faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
         ]);
-        
+
         modelsLoaded.current = true;
         console.log("Face detection models loaded");
       } catch (error) {
         console.error("Failed to load face detection models:", error);
+        modelsLoaded.current = false;
+      } finally {
+        setIsLoading(false);
       }
     };
 
@@ -55,13 +65,17 @@ export function useFaceDetection(imageUrl: string | null): {
 
   const detect = async (): Promise<FaceDetectionResult> => {
     const url = currentImageUrl.current || imageUrl;
-    
-    if (!url || !modelsLoaded.current) {
+
+    if (!url || !modelsLoaded.current || !faceapiRef.current) {
       const errorResult = {
         hasFace: false,
         hasOpenMouth: false,
         isValid: false,
-        error: modelsLoaded.current ? "No image provided" : "Models still loading...",
+        error: !url
+          ? "No image provided"
+          : modelsLoaded.current
+            ? "Face detection is not ready yet"
+            : "Models still loading...",
       };
       setResult(errorResult);
       return errorResult;
@@ -70,6 +84,7 @@ export function useFaceDetection(imageUrl: string | null): {
     setIsLoading(true);
 
     try {
+      const faceapi = faceapiRef.current;
       const img = await faceapi.fetchImage(url);
       const detections = await faceapi
         .detectAllFaces(img, new faceapi.TinyFaceDetectorOptions())

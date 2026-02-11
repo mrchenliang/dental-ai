@@ -31,12 +31,12 @@ export default function Home() {
   const { result: faceResult, isLoading: isDetectingFace, detect: detectFace } = useFaceDetection(originalImageUrl);
 
   const dentalPresets = [
-    "Add braces to straighten teeth",
-    "Whiten teeth to a natural bright white",
-    "Close gaps between teeth",
-    "Straighten and align teeth",
-    "Show after treatment - perfect smile with no gaps",
-    "Beautify smile - straight, white, and aligned teeth",
+    "Add braces to the teeth",
+    "Whiten teeth to a natural bright white, change nothing else",
+    "Close the gaps between teeth, keep everything else identical",
+    "Straighten and align the teeth only",
+    "Show perfectly aligned teeth after orthodontic treatment",
+    "Fix chipped or uneven teeth edges",
   ];
 
   const fileToDataUrl = useCallback((file: File) => {
@@ -136,8 +136,9 @@ export default function Home() {
         }, 800);
 
         const payload: any = {
-          prompt: treatmentPrompt || "enhance and beautify the smile with professional dental treatment results",
-          strength: 0.75,
+          prompt: treatmentPrompt || "Whiten and straighten the teeth slightly for a natural healthy smile, change absolutely nothing else in the photo",
+          // Lower strength keeps the edit closer to the original image
+          strength: 0.4,
         };
 
         if (imageSource === "url") {
@@ -498,7 +499,7 @@ export default function Home() {
                         </p>
                       </div>
                       <p className="text-xs text-muted-foreground mt-4">
-                        This may take 30-60 seconds. Please don't close this page.
+                        This may take 30-60 seconds. Please don&apos;t close this page.
                       </p>
                     </div>
                   </div>
@@ -514,7 +515,7 @@ export default function Home() {
 
               {resultImage && originalImageUrl && !isProcessing && (
                 <div className="space-y-4">
-                  <div className="relative w-full border rounded-lg overflow-hidden bg-muted/50">
+                  <div className="relative w-full border rounded-lg overflow-hidden bg-muted/50 select-none">
                     <div
                       ref={sliderRef}
                       className="relative w-full cursor-ew-resize"
@@ -525,6 +526,7 @@ export default function Home() {
                         }
                       }}
                       onMouseDown={(e) => {
+                        e.preventDefault();
                         if (!isDragging) {
                           handleSliderMove(e.clientX);
                           setIsDragging(true);
@@ -550,23 +552,25 @@ export default function Home() {
                           src={originalImageUrl}
                           alt="Original"
                           className="w-full h-full object-contain"
+                          draggable={false}
                         />
                         <div className="absolute top-2 left-2 bg-black/50 text-white px-2 py-1 rounded text-sm font-medium">
                           Before
                         </div>
                       </div>
 
-                      {/* After image (overlay with clip) */}
+                      {/* After image (overlay, clipped to show on the RIGHT side of the slider) */}
                       <div
                         className="absolute inset-0"
                         style={{
-                          clipPath: `inset(0 ${100 - sliderPosition}% 0 0)`,
+                          clipPath: `inset(0 0 0 ${sliderPosition}%)`,
                         }}
                       >
                         <img
                           src={resultImage}
                           alt="Processed result"
                           className="w-full h-full object-contain"
+                          draggable={false}
                         />
                         <div className="absolute top-2 right-2 bg-black/50 text-white px-2 py-1 rounded text-sm font-medium">
                           After
@@ -577,7 +581,10 @@ export default function Home() {
                       <div
                         className="absolute top-0 bottom-0 w-1 bg-white cursor-ew-resize z-10 shadow-lg touch-none"
                         style={{ left: `${sliderPosition}%`, transform: "translateX(-50%)" }}
-                        onMouseDown={handleMouseDown}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleMouseDown();
+                        }}
                         onTouchStart={handleMouseDown}
                       >
                         <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-8 h-8 bg-white rounded-full shadow-lg flex items-center justify-center border-2 border-primary">
