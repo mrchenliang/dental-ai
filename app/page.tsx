@@ -12,6 +12,9 @@ import { useFaceDetection } from "@/components/face-detection";
 export default function Home() {
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [originalImageUrl, setOriginalImageUrl] = useState<string | null>(null);
+  const [imageUrlInput, setImageUrlInput] = useState("");
+  const [imageSource, setImageSource] = useState<"file" | "url" | null>(null);
+  const [isCheckingImageUrl, setIsCheckingImageUrl] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [hasStartedProcessing, setHasStartedProcessing] = useState(false);
   const [resultImage, setResultImage] = useState<string | null>(null);
@@ -36,14 +39,25 @@ export default function Home() {
     "Beautify smile - straight, white, and aligned teeth",
   ];
 
+  const fileToDataUrl = useCallback((file: File) => {
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(new Error("Failed to read image file"));
+      reader.readAsDataURL(file);
+    });
+  }, []);
+
   const handleImageSelect = useCallback((file: File | null) => {
     setSelectedImage(file);
     setResultImage(null);
     setError(null);
     setFaceValidationError(null);
     if (file) {
+      if (originalImageUrl?.startsWith("blob:")) URL.revokeObjectURL(originalImageUrl);
       const url = URL.createObjectURL(file);
       setOriginalImageUrl(url);
+      setImageSource("file");
       setHasStartedProcessing(false);
       setIsProcessing(false);
       // Auto-detect face after a short delay to let image load
@@ -51,17 +65,19 @@ export default function Home() {
         detectFace().catch(console.error);
       }, 500);
     } else {
-      if (originalImageUrl) {
+      if (originalImageUrl?.startsWith("blob:")) {
         URL.revokeObjectURL(originalImageUrl);
       }
       setOriginalImageUrl(null);
+      setImageSource(null);
       setHasStartedProcessing(false);
       setIsProcessing(false);
     }
   }, [originalImageUrl, detectFace]);
 
   const handleDiffuse = useCallback(async () => {
-    if (!selectedImage) return;
+    if (!originalImageUrl) return;
+    if (imageSource === "file" && !selectedImage) return;
 
     // Re-run face detection to ensure we have the latest result
     let currentFaceResult = faceResult;
@@ -91,15 +107,12 @@ export default function Home() {
     setLoadingMessage("Preparing image...");
 
     try {
-      // Convert image to base64
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const base64Image = reader.result as string;
-        setProgress(10);
-        setLoadingMessage("Analyzing image with AI...");
+      setProgress(10);
+      setLoadingMessage("Analyzing image with AI...");
 
-        // Simulate progress with different stages
-        const progressInterval = setInterval(() => {
+      let progressInterval: number | null = null;
+      try {
+        progressInterval = window.setInterval(() => {
           setProgress((prev) => {
             if (prev < 20) {
               setLoadingMessage("Analyzing image with AI...");
@@ -117,58 +130,52 @@ export default function Home() {
               setLoadingMessage("Finalizing image...");
               return prev + 1;
             } else {
-              clearInterval(progressInterval);
               return 95;
             }
           });
         }, 800);
 
-        try {
-          setLoadingMessage("Connecting to AI service...");
-          const response = await fetch("/api/diffuse", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              image: base64Image,
-              prompt: treatmentPrompt || "enhance and beautify the smile with professional dental treatment results",
-              strength: 0.75,
-            }),
-          });
+        const payload: any = {
+          prompt: treatmentPrompt || "enhance and beautify the smile with professional dental treatment results",
+          strength: 0.75,
+        };
 
-          clearInterval(progressInterval);
-          setProgress(98);
-          setLoadingMessage("Processing response...");
-
-          const data = await response.json();
-          console.log("API Response:", data);
-
-          if (!response.ok) {
-            throw new Error(data.error || "Failed to process image");
-          }
-
-          if (data.output && data.output.length > 0) {
-            const imageUrl = data.output[0];
-            console.log("Setting result image URL:", imageUrl);
-            setProgress(100);
-            setLoadingMessage("Complete!");
-            setResultImage(imageUrl);
-          } else {
-            console.error("No output in response:", data);
-            throw new Error("No output received from diffusion model");
-          }
-        } catch (err) {
-          clearInterval(progressInterval);
-          throw err;
+        if (imageSource === "url") {
+          payload.imageUrl = originalImageUrl;
+        } else {
+          const base64Image = await fileToDataUrl(selectedImage as File);
+          payload.image = base64Image;
         }
-      };
 
-      reader.onerror = () => {
-        throw new Error("Failed to read image file");
-      };
+        setLoadingMessage("Connecting to AI service...");
+        const response = await fetch("/api/diffuse", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        });
 
-      reader.readAsDataURL(selectedImage);
+        setProgress(98);
+        setLoadingMessage("Processing response...");
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.error || "Failed to process image");
+        }
+
+        if (data.output && data.output.length > 0) {
+          const imageUrl = data.output[0];
+          setProgress(100);
+          setLoadingMessage("Complete!");
+          setResultImage(imageUrl);
+        } else {
+          throw new Error("No output received from diffusion model");
+        }
+      } finally {
+        if (progressInterval) window.clearInterval(progressInterval);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "An error occurred");
       setProgress(0);
@@ -176,7 +183,65 @@ export default function Home() {
       setIsProcessing(false);
       setHasStartedProcessing(false);
     }
-  }, [selectedImage, faceResult, detectFace]);
+  }, [originalImageUrl, imageSource, selectedImage, faceResult, detectFace, fileToDataUrl, treatmentPrompt]);
+
+  const handleUseImageUrl = useCallback(async () => {
+    const url = imageUrlInput.trim();
+    if (!url) return;
+
+    // Only "load" the URL if it actually resolves to an image in the browser.
+    setIsCheckingImageUrl(true);
+    setError(null);
+    setFaceValidationError(null);
+    setResultImage(null);
+
+    try {
+      // Basic URL sanity checks
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error("Invalid URL");
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("URL must start with http:// or https://");
+      }
+
+      // Attempt to load the image (does not require CORS)
+      await new Promise<void>((resolve, reject) => {
+        const img = new window.Image();
+        const timeout = window.setTimeout(() => {
+          reject(new Error("Timed out loading image URL"));
+        }, 8000);
+
+        img.onload = () => {
+          window.clearTimeout(timeout);
+          resolve();
+        };
+        img.onerror = () => {
+          window.clearTimeout(timeout);
+          reject(new Error("Could not load image from URL"));
+        };
+        img.src = url;
+      });
+
+      // URL is good — now we commit it as the selected image source
+      setSelectedImage(null);
+      if (originalImageUrl?.startsWith("blob:")) URL.revokeObjectURL(originalImageUrl);
+      setOriginalImageUrl(url);
+      setImageSource("url");
+      setHasStartedProcessing(false);
+      setIsProcessing(false);
+
+      setTimeout(() => {
+        detectFace().catch(console.error);
+      }, 500);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Invalid image URL");
+    } finally {
+      setIsCheckingImageUrl(false);
+    }
+  }, [imageUrlInput, originalImageUrl, detectFace]);
 
   const handleSliderMove = useCallback((clientX: number) => {
     if (!sliderRef.current) return;
@@ -232,9 +297,9 @@ export default function Home() {
     <main className="min-h-screen bg-gradient-to-br from-background to-muted/20 p-4 md:p-8">
       <div className="max-w-6xl mx-auto space-y-8">
         <div className="text-center space-y-2">
-          <h1 className="text-4xl font-bold tracking-tight">Image Assistant</h1>
+          <h1 className="text-4xl font-bold tracking-tight">Dental Smile Assistant</h1>
           <p className="text-muted-foreground">
-            Upload an image and transform it with AI diffusion models
+            Upload a smile photo and see your result
           </p>
         </div>
 
@@ -252,6 +317,37 @@ export default function Home() {
                 selectedImage={selectedImage}
                 disabled={isProcessing}
               />
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Or use an image URL</label>
+                <div className="flex gap-2">
+                  <input
+                    value={imageUrlInput}
+                    onChange={(e) => setImageUrlInput(e.target.value)}
+                    placeholder="https://example.com/image.jpg"
+                    disabled={isProcessing || isCheckingImageUrl}
+                    className="flex-1 h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleUseImageUrl}
+                    disabled={!imageUrlInput.trim() || isProcessing || isCheckingImageUrl}
+                  >
+                    {isCheckingImageUrl ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        Checking...
+                      </>
+                    ) : (
+                      "Load URL"
+                    )}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Some hosts block browser access (CORS), which can break face validation. If that happens, download the image and upload it instead.
+                </p>
+              </div>
 
               {/* Face Detection Status */}
               {originalImageUrl && (
@@ -338,7 +434,14 @@ export default function Home() {
 
               <Button
                 onClick={handleDiffuse}
-                disabled={!selectedImage || isProcessing}
+                disabled={
+                  isProcessing ||
+                  isCheckingImageUrl ||
+                  isDetectingFace ||
+                  !originalImageUrl ||
+                  (imageSource === "file" && !selectedImage) ||
+                  !faceResult?.isValid
+                }
                 className="w-full"
                 size="lg"
               >
@@ -350,7 +453,7 @@ export default function Home() {
                 ) : (
                   <>
                     <Wand2 className="mr-2 h-4 w-4" />
-                    Process with Diffusion
+                    Show me my smile
                   </>
                 )}
               </Button>
@@ -378,6 +481,13 @@ export default function Home() {
                     </div>
                   )}
                   <div className="absolute inset-0 flex flex-col items-center justify-center bg-background/90 backdrop-blur-sm rounded-lg z-10">
+                    <div className="absolute top-2 left-2 bg-black/50 text-white px-2 py-1 rounded text-sm font-medium">
+                      Before
+                    </div>
+                    <div className="absolute top-2 right-2 bg-black/50 text-white px-2 py-1 rounded text-sm font-medium flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin text-white" />
+                      After (generating)
+                    </div>
                     <Loader2 className="h-16 w-16 animate-spin text-primary mb-6" />
                     <div className="text-center space-y-3">
                       <p className="text-xl font-semibold">{loadingMessage}</p>

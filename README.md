@@ -1,14 +1,18 @@
-# Image Assistant - AI Image Diffusion
+# Dental AI Image Assistant (Before/After)
 
-A Next.js application that allows users to upload images and process them through AI diffusion models using Google's Gemini API.
+A Next.js app that lets users upload a smile photo, validate it contains a face with visible teeth, then generate a “treatment result” image and compare **before/after** with an overlay slider.
 
 ## Features
 
 - 🖼️ Image upload with drag-and-drop support
-- ✨ AI-powered image analysis and enhancement using Gemini
+- ✅ Client-side face validation (runs in the browser)
+- ✨ Prompt generation / analysis with Google Gemini
+- 🧪 Image-to-image generation with Replicate (best for adding braces / dental edits)
+- 🪄 Dental treatment presets (braces, whitening, close gaps, align teeth, perfect smile)
 - 📊 Real-time progress tracking
 - 💾 Download processed images
 - 🎨 Modern UI with Tailwind CSS and Shadcn UI
+- 🧷 Before/After overlay slider
 
 ## Getting Started
 
@@ -17,6 +21,7 @@ A Next.js application that allows users to upload images and process them throug
 - Node.js 18+ 
 - npm or yarn
 - Google Gemini API key (get one at [Google AI Studio](https://makersuite.google.com/app/apikey))
+- Replicate API token (get one at `https://replicate.com/account/api-tokens`)
 
 ### Installation
 
@@ -25,9 +30,11 @@ A Next.js application that allows users to upload images and process them throug
 npm install
 ```
 
-2. Create a `.env.local` file in the root directory and add your Gemini API key:
+2. Create a `.env.local` file in the root directory:
+
 ```
 GEMINI_API_KEY=your_gemini_api_key_here
+REPLICATE_API_TOKEN=your_replicate_api_token_here
 ```
 
 ### Development
@@ -60,32 +67,25 @@ npm start
 - **TypeScript** - Type safety
 - **Tailwind CSS** - Styling
 - **Shadcn UI** - UI components
-- **Google Gemini API** - AI image analysis and enhancement
+- **Google Gemini API** - analysis + prompt generation
+- **Replicate** - image-to-image generation
 - **Radix UI** - Accessible component primitives
 
 ## API Configuration
 
-The application uses Google's Gemini API for image analysis and enhancement. The API key should be set in your `.env.local` file:
+The application uses:
+
+- **Gemini** for analysis and generating a strong dental-edit prompt
+- **Replicate** for image-to-image generation (modifies the uploaded photo)
 
 ```
 GEMINI_API_KEY=your_api_key_here
+REPLICATE_API_TOKEN=your_replicate_token_here
 ```
 
-### Cost Optimization
+### Notes
 
-The app is optimized for cost by:
-- **Using Imagen 2 first** (cheaper option) before trying Imagen 3
-- **Generating only 1 image** per request to minimize costs
-- **Limiting prompt length** to reduce API costs
-- **Using Gemini for analysis** (often free tier available)
-
-### Pricing Notes
-
-- **Gemini API**: Often has a generous free tier for analysis
-- **Imagen 2**: Typically cheaper than Imagen 3 (~$0.01-0.02 per image)
-- **Imagen 3**: Higher quality but more expensive (~$0.02-0.05 per image)
-
-The app automatically tries Imagen 2 first (cheapest) and falls back to Imagen 3 if needed.
+- The server API route will return an error if `REPLICATE_API_TOKEN` is not set (so you don’t silently get the original image back).
 
 ## License
 

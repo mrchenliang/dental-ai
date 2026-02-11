@@ -2,6 +2,7 @@
 
 import { useCallback, useState, useEffect, useRef } from "react";
 import { Upload, X, Image as ImageIcon, Loader2 } from "lucide-react";
+import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -115,13 +116,19 @@ export function ImageUpload({
               <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
             </div>
           )}
-          <img
-            src={previewUrl}
-            alt="Preview"
-            className="w-full h-auto max-h-96 object-contain rounded-lg"
-            onLoad={handleImageLoad}
-            onError={handleImageError}
-          />
+          <div className="relative w-full h-96 rounded-lg overflow-hidden bg-muted/20">
+            <Image
+              src={previewUrl}
+              alt="Preview"
+              fill
+              unoptimized
+              className="object-contain"
+              sizes="(max-width: 768px) 100vw, 768px"
+              onLoad={handleImageLoad}
+              onError={handleImageError}
+              priority
+            />
+          </div>
           {!disabled && !isImageLoading && (
             <Button
               type="button"
