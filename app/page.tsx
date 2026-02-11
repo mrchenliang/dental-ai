@@ -9,6 +9,9 @@ import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { useFaceDetection } from "@/components/face-detection";
 
+const DEMO_BEFORE = "https://www.chenliang.ca/_next/image?url=%2Fheadshot.png&w=640&q=75";
+const DEMO_AFTER = "/demo-after.png";
+
 export default function Home() {
   const [selectedImage, setSelectedImage] = useState<File | null>(null);
   const [originalImageUrl, setOriginalImageUrl] = useState<string | null>(null);
@@ -25,13 +28,17 @@ export default function Home() {
   const [isDragging, setIsDragging] = useState(false);
   const [treatmentPrompt, setTreatmentPrompt] = useState("");
   const [faceValidationError, setFaceValidationError] = useState<string | null>(null);
+  const [replicateApiKey, setReplicateApiKey] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
   const sliderRef = useRef<HTMLDivElement>(null);
+  const demoSliderRef = useRef<HTMLDivElement>(null);
+  const [demoSliderPosition, setDemoSliderPosition] = useState(50);
 
   // Client-side face detection (free, runs in browser)
   const { result: faceResult, isLoading: isDetectingFace, detect: detectFace } = useFaceDetection(originalImageUrl);
 
   const dentalPresets = [
-    "Add braces to the teeth",
+    "Add orthopedic braces to the teeth",
     "Whiten teeth to a natural bright white, change nothing else",
     "Close the gaps between teeth, keep everything else identical",
     "Straighten and align the teeth only",
@@ -107,75 +114,95 @@ export default function Home() {
     setLoadingMessage("Preparing image...");
 
     try {
+      // Step 1: Submit the image — server returns prediction ID quickly
       setProgress(10);
-      setLoadingMessage("Analyzing image with AI...");
+      setLoadingMessage("Uploading image...");
 
-      let progressInterval: number | null = null;
-      try {
-        progressInterval = window.setInterval(() => {
-          setProgress((prev) => {
-            if (prev < 20) {
-              setLoadingMessage("Analyzing image with AI...");
-              return prev + 2;
-            } else if (prev < 40) {
-              setLoadingMessage("Generating enhancement prompt...");
-              return prev + 2;
-            } else if (prev < 60) {
-              setLoadingMessage("Sending to image generation model...");
-              return prev + 2;
-            } else if (prev < 85) {
-              setLoadingMessage("AI is generating your image...");
-              return prev + 2;
-            } else if (prev < 95) {
-              setLoadingMessage("Finalizing image...");
-              return prev + 1;
-            } else {
-              return 95;
-            }
-          });
-        }, 800);
+      const payload: any = {
+        prompt: treatmentPrompt || "Add orthodontic braces to the teeth, change absolutely nothing else in the photo",
+        strength: 0.4,
+      };
 
-        const payload: any = {
-          prompt: treatmentPrompt || "Whiten and straighten the teeth slightly for a natural healthy smile, change absolutely nothing else in the photo",
-          // Lower strength keeps the edit closer to the original image
-          strength: 0.4,
-        };
+      // Only send apiKey if the user typed one; otherwise server uses .env.local
+      if (replicateApiKey.trim()) {
+        payload.apiKey = replicateApiKey.trim();
+      }
 
-        if (imageSource === "url") {
-          payload.imageUrl = originalImageUrl;
-        } else {
-          const base64Image = await fileToDataUrl(selectedImage as File);
-          payload.image = base64Image;
-        }
+      if (imageSource === "url") {
+        payload.imageUrl = originalImageUrl;
+      } else {
+        const base64Image = await fileToDataUrl(selectedImage as File);
+        payload.image = base64Image;
+      }
 
-        setLoadingMessage("Connecting to AI service...");
-        const response = await fetch("/api/diffuse", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
+      const createRes = await fetch("/api/diffuse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const createData = await createRes.json();
+      if (!createRes.ok) {
+        throw new Error(createData.error || "Failed to start image generation");
+      }
+
+      const { predictionId, trueWidth, trueHeight } = createData;
+      if (!predictionId) {
+        throw new Error("No prediction ID returned");
+      }
+
+      // Step 2: Poll /api/diffuse/status from the browser
+      setProgress(20);
+      setLoadingMessage("AI is generating your image...");
+
+      const maxPolls = 120; // up to ~2 minutes
+      let pollCount = 0;
+      let result: any = null;
+
+      while (pollCount < maxPolls) {
+        await new Promise((r) => setTimeout(r, 1500));
+        pollCount++;
+
+        // Update progress smoothly
+        const p = Math.min(20 + Math.floor((pollCount / maxPolls) * 70), 90);
+        setProgress(p);
+
+        if (pollCount < 5) setLoadingMessage("AI is analyzing your image...");
+        else if (pollCount < 15) setLoadingMessage("AI is generating your image...");
+        else if (pollCount < 30) setLoadingMessage("Still generating — this can take a minute...");
+        else setLoadingMessage("Almost there...");
+
+        const statusParams = new URLSearchParams({
+          id: predictionId,
+          w: String(trueWidth),
+          h: String(trueHeight),
         });
-
-        setProgress(98);
-        setLoadingMessage("Processing response...");
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          throw new Error(data.error || "Failed to process image");
+        if (replicateApiKey.trim()) {
+          statusParams.set("apiKey", replicateApiKey.trim());
         }
+        const statusRes = await fetch(`/api/diffuse/status?${statusParams}`);
+        const statusData = await statusRes.json();
 
-        if (data.output && data.output.length > 0) {
-          const imageUrl = data.output[0];
-          setProgress(100);
-          setLoadingMessage("Complete!");
-          setResultImage(imageUrl);
-        } else {
-          throw new Error("No output received from diffusion model");
+        if (statusData.status === "succeeded") {
+          result = statusData;
+          break;
+        } else if (statusData.status === "failed" || statusData.error) {
+          throw new Error(statusData.error || "Image generation failed");
         }
-      } finally {
-        if (progressInterval) window.clearInterval(progressInterval);
+        // else "starting" / "processing" — keep polling
+      }
+
+      if (!result) {
+        throw new Error("Generation timed out. Please try again.");
+      }
+
+      // Step 3: Show result
+      if (result.output && result.output.length > 0) {
+        setProgress(100);
+        setLoadingMessage("Complete!");
+        setResultImage(result.output[0]);
+      } else {
+        throw new Error("No output received from model");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "An error occurred");
@@ -184,7 +211,7 @@ export default function Home() {
       setIsProcessing(false);
       setHasStartedProcessing(false);
     }
-  }, [originalImageUrl, imageSource, selectedImage, faceResult, detectFace, fileToDataUrl, treatmentPrompt]);
+  }, [originalImageUrl, imageSource, selectedImage, faceResult, detectFace, fileToDataUrl, treatmentPrompt, replicateApiKey]);
 
   const handleUseImageUrl = useCallback(async () => {
     const url = imageUrlInput.trim();
@@ -252,6 +279,14 @@ export default function Home() {
     setSliderPosition(percentage);
   }, []);
 
+  const handleDemoSliderMove = useCallback((clientX: number) => {
+    if (!demoSliderRef.current) return;
+    const rect = demoSliderRef.current.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const percentage = Math.max(0, Math.min(100, (x / rect.width) * 100));
+    setDemoSliderPosition(percentage);
+  }, []);
+
   const handleMouseDown = useCallback(() => {
     setIsDragging(true);
   }, []);
@@ -260,9 +295,10 @@ export default function Home() {
     (e: MouseEvent) => {
       if (isDragging) {
         handleSliderMove(e.clientX);
+        handleDemoSliderMove(e.clientX);
       }
     },
-    [isDragging, handleSliderMove]
+    [isDragging, handleSliderMove, handleDemoSliderMove]
   );
 
   const handleMouseUp = useCallback(() => {
@@ -273,9 +309,10 @@ export default function Home() {
     (e: TouchEvent) => {
       if (isDragging && e.touches[0]) {
         handleSliderMove(e.touches[0].clientX);
+        handleDemoSliderMove(e.touches[0].clientX);
       }
     },
-    [isDragging, handleSliderMove]
+    [isDragging, handleSliderMove, handleDemoSliderMove]
   );
 
   // Add event listeners for mouse and touch drag
@@ -313,6 +350,41 @@ export default function Home() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {/* Replicate API Key */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Replicate API Key <span className="text-muted-foreground font-normal">(optional if set in .env.local)</span></label>
+                <div className="flex gap-2">
+                  <input
+                    type={showApiKey ? "text" : "password"}
+                    value={replicateApiKey}
+                    onChange={(e) => setReplicateApiKey(e.target.value)}
+                    placeholder="r8_xxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    disabled={isProcessing}
+                    className="flex-1 h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 font-mono"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-10 px-3"
+                    onClick={() => setShowApiKey(!showApiKey)}
+                  >
+                    {showApiKey ? "Hide" : "Show"}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Get your free API key at{" "}
+                  <a
+                    href="https://replicate.com/account/api-tokens"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline text-primary hover:text-primary/80"
+                  >
+                    replicate.com/account/api-tokens
+                  </a>
+                </p>
+              </div>
+
               <ImageUpload
                 onImageSelect={handleImageSelect}
                 selectedImage={selectedImage}
@@ -609,10 +681,58 @@ export default function Home() {
               )}
 
               {!resultImage && !isProcessing && !error && (
-                <div className="flex items-center justify-center h-64 border-2 border-dashed rounded-lg border-muted-foreground/25">
-                  <p className="text-sm text-muted-foreground">
-                    Processed image will appear here
+                <div className="space-y-3">
+                  <p className="text-sm text-muted-foreground text-center">
+                    Demo preview — upload your own photo to get started
                   </p>
+                  <div className="relative w-full border rounded-lg overflow-hidden bg-muted/50 select-none">
+                    <div
+                      ref={demoSliderRef}
+                      className="relative w-full cursor-ew-resize"
+                      style={{ aspectRatio: "1 / 1", maxHeight: "600px" }}
+                      onMouseMove={(e) => {
+                        if (isDragging) handleDemoSliderMove(e.clientX);
+                      }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleDemoSliderMove(e.clientX);
+                        setIsDragging(true);
+                      }}
+                      onMouseLeave={() => setIsDragging(false)}
+                      onTouchMove={(e) => {
+                        if (isDragging && e.touches[0]) handleDemoSliderMove(e.touches[0].clientX);
+                      }}
+                      onTouchStart={(e) => {
+                        if (e.touches[0]) {
+                          e.preventDefault();
+                          handleDemoSliderMove(e.touches[0].clientX);
+                          setIsDragging(true);
+                        }
+                      }}
+                    >
+                      {/* Before (left) */}
+                      <div className="absolute inset-0">
+                        <img src={DEMO_BEFORE} alt="Demo before" className="w-full h-full object-contain" draggable={false} />
+                        <div className="absolute top-2 left-2 bg-black/50 text-white px-2 py-1 rounded text-sm font-medium">Before</div>
+                      </div>
+                      {/* After (right) */}
+                      <div className="absolute inset-0" style={{ clipPath: `inset(0 0 0 ${demoSliderPosition}%)` }}>
+                        <img src={DEMO_AFTER} alt="Demo after" className="w-full h-full object-contain" draggable={false} />
+                        <div className="absolute top-2 right-2 bg-black/50 text-white px-2 py-1 rounded text-sm font-medium">After</div>
+                      </div>
+                      {/* Slider handle */}
+                      <div
+                        className="absolute top-0 bottom-0 w-1 bg-white cursor-ew-resize z-10 shadow-lg touch-none"
+                        style={{ left: `${demoSliderPosition}%`, transform: "translateX(-50%)" }}
+                        onMouseDown={(e) => { e.preventDefault(); handleMouseDown(); }}
+                        onTouchStart={handleMouseDown}
+                      >
+                        <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 w-8 h-8 bg-white rounded-full shadow-lg flex items-center justify-center border-2 border-primary">
+                          <GripVertical className="h-4 w-4 text-primary" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
             </CardContent>
